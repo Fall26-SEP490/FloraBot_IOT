@@ -14,6 +14,7 @@ Dùng Chrome hoặc Edge trên Windows. Khi quyền trên phiếu thay đổi tr
 1. Giải nén ZIP, chạy **FloraBot-ESP32.exe**. App dùng cổng COM trực tiếp và đã có firmware bên trong.
 2. Trong phiếu lắp đặt, chọn **Tải cấu hình ESP32** rồi xác thực để nhận file riêng của tủ. Chọn file **config.local.h** trong app và đối chiếu Hardware ID.
 3. Cắm bo, chọn cổng COM và nhập Wi-Fi. Mục nạp cả firmware dùng cho bo mới hoặc khi đổi bản. Bấm **Nạp ESP32** và giữ cáp kết nối đến khi app báo kết quả.
+   Nếu bo đã có cấu hình của tủ khác, app hiện mã tủ cũ và mã tủ mới. Chọn Yes để chuyển bo sau khi đối chiếu cả hai mã. Chọn No để dừng trước khi ghi.
 4. Sau khi app báo ghi và kiểm tra journal thành công, mở web để kiểm tra tủ Online và xác nhận heartbeat. Nếu Windows chưa hiện cổng COM, thử cáp USB có dữ liệu và kiểm tra driver USB-to-serial của bo.
 
 File cấu hình đã tải chứa khóa của đúng tủ. Giữ file trên máy kỹ thuật được cấp quyền và dọn theo quy trình của đội sau khi dùng. ZIP chỉ có công cụ và firmware dùng chung.

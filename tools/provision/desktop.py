@@ -8,7 +8,7 @@ import struct
 import sys
 import threading
 import tkinter as tk
-from tkinter import filedialog, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from esptool import cmds
 from serial.tools.list_ports import comports
@@ -73,15 +73,19 @@ def configuration_image(fields, ssid, wifi_password):
     )
 
 
-def ensure_same_kiosk(data, expected):
+def ensure_same_kiosk(data, expected, confirm_transfer=None):
     if data[:4] != b"FBC1":
         return
     length = struct.unpack_from("<I", data, 4)[0]
     payload = data[40:40 + length]
     if not 0 < length <= 8192 or hashlib.sha256(payload).digest() != data[8:40]:
         raise ValueError("Cấu hình đang có trên bo bị lỗi. Liên hệ phụ trách kỹ thuật trước khi nạp.")
-    if json.loads(payload).get("hardwareId") != expected:
-        raise ValueError("Bo đang có cấu hình của tủ khác. Kiểm tra lại cáp USB và đúng tủ được giao.")
+    config = json.loads(payload)
+    current = config.get("hardwareId") if isinstance(config, dict) else None
+    if not isinstance(current, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", current):
+        raise ValueError("Mã thiết bị đang lưu trên bo không hợp lệ.")
+    if current != expected and not (confirm_transfer and confirm_transfer(current, expected)):
+        raise ValueError("Bo đang có cấu hình của tủ khác. Đã dừng trước khi ghi flash.")
 
 
 def verify_firmware(esp, entries, names):
@@ -91,7 +95,7 @@ def verify_firmware(esp, entries, names):
             raise ValueError("Firmware trên bo chưa khớp gói này. Kiểm tra bo và chế độ nạp.")
 
 
-def flash(port, hardware_id, image, install_firmware, bundle, report):
+def flash(port, hardware_id, image, install_firmware, bundle, report, confirm_transfer=None):
     entries, files = bundle
     report("Đang kết nối với ESP32…")
     esp = cmds.connect_esp(port=port, connect_attempts=3)
@@ -103,7 +107,7 @@ def flash(port, hardware_id, image, install_firmware, bundle, report):
         size = re.fullmatch(r"(\d+)MB(?:-c1)?", cmds.detect_flash_size(esp) or "")
         if not size or int(size[1]) < 4:
             raise ValueError("Bo phải có bộ nhớ flash ít nhất 4 MB.")
-        ensure_same_kiosk(cmds.read_flash(esp, CONFIG_START, CONFIG_SIZE, no_progress=True), hardware_id)
+        ensure_same_kiosk(cmds.read_flash(esp, CONFIG_START, CONFIG_SIZE, no_progress=True), hardware_id, confirm_transfer)
         if not install_firmware:
             verify_firmware(esp, entries, ("partitions.bin", "firmware.bin"))
         before = esp.flash_md5sum(JOURNAL_START, JOURNAL_SIZE)
@@ -214,9 +218,14 @@ class ProvisioningApp(ttk.Frame):
         self.password.delete(0, tk.END)
         self.set_running(True)
 
+        def confirm_transfer(current, expected):
+            answer = queue.Queue(maxsize=1)
+            self.messages.put(("transfer", (current, expected, answer)))
+            return answer.get()
+
         def background():
             try:
-                flash(port, hardware_id, image, install, self.bundle, lambda status: self.messages.put((False, status)))
+                flash(port, hardware_id, image, install, self.bundle, lambda status: self.messages.put((False, status)), confirm_transfer)
                 self.messages.put((True, "Đã nạp và xác nhận journal giữ nguyên. Kiểm tra tủ Online trên web."))
             except ValueError as error:
                 self.messages.put((True, str(error)))
@@ -238,6 +247,19 @@ class ProvisioningApp(ttk.Frame):
     def poll(self):
         while not self.messages.empty():
             done, status = self.messages.get_nowait()
+            if done == "transfer":
+                current, expected, answer = status
+                approved = False
+                try:
+                    approved = messagebox.askyesno(
+                        "Chuyển bo sang tủ khác",
+                        f"Chuyển bo từ {current} sang {expected}?\n\n"
+                        "App sẽ thay cấu hình thiết bị và kiểm tra checksum journal sau khi nạp.",
+                        parent=self, default=messagebox.NO,
+                    )
+                finally:
+                    answer.put(approved)
+                continue
             self.status.set(status)
             if done:
                 self.set_running(False)

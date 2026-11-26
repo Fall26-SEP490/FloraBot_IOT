@@ -45,7 +45,11 @@ class DesktopProvisioningTest(unittest.TestCase):
     def test_foreign_device_does_not_write(self):
         self.simulate_flash(True, foreign_device=True)
 
-    def simulate_flash(self, install, changed_journal=False, foreign_device=False):
+    def test_confirmed_transfer(self):
+        for install in (False, True):
+            self.simulate_flash(install, foreign_device=True, approve=True)
+
+    def simulate_flash(self, install, changed_journal=False, foreign_device=False, approve=False):
         esp = Mock(CHIP_NAME="ESP32")
         entries, _ = self.bundle
         md5 = {entry["address"]: entry["md5"] for entry in entries.values()}
@@ -57,23 +61,26 @@ class DesktopProvisioningTest(unittest.TestCase):
             cmds.connect_esp.return_value = esp
             cmds.run_stub.return_value = esp
             cmds.detect_flash_size.return_value = "4MB"
-            installed = self.image if foreign_device else b"\xff" * desktop.CONFIG_SIZE
+            installed = desktop.configuration_image(dict(self.fields, hardwareId="OLD"), "wifi", "") if foreign_device else b"\xff" * desktop.CONFIG_SIZE
             cmds.read_flash.side_effect = [installed, self.image]
-            hardware_id = "OTHER-KIOSK" if foreign_device else "TEST-KIOSK"
-            if foreign_device:
+            hardware_id = "TEST-KIOSK"
+            confirmation = Mock(return_value=approve)
+            if foreign_device and not approve:
                 with self.assertRaisesRegex(ValueError, "tủ khác"):
-                    desktop.flash("COM1", hardware_id, self.image, install, self.bundle, lambda _: None)
+                    desktop.flash("COM1", hardware_id, self.image, install, self.bundle, lambda _: None, confirmation)
                 cmds.write_flash.assert_not_called()
             elif changed_journal:
                 with self.assertRaisesRegex(ValueError, "Checksum journal"):
-                    desktop.flash("COM1", hardware_id, self.image, install, self.bundle, lambda _: None)
+                    desktop.flash("COM1", hardware_id, self.image, install, self.bundle, lambda _: None, confirmation)
                 cmds.reset_chip.assert_not_called()
             else:
-                desktop.flash("COM1", hardware_id, self.image, install, self.bundle, lambda _: None)
+                desktop.flash("COM1", hardware_id, self.image, install, self.bundle, lambda _: None, confirmation)
                 written = [address for address, _ in cmds.write_flash.call_args.args[1]]
                 self.assertEqual(written, [0x1000, 0x8000, 0xE000, 0x10000, 0x330000] if install else [0x330000])
                 self.assertFalse(cmds.write_flash.call_args.kwargs.get("erase_all", False))
                 cmds.reset_chip.assert_called_once()
+        if foreign_device:
+            confirmation.assert_called_once_with('OLD', hardware_id)
         esp._port.close.assert_called_once()
 
 
