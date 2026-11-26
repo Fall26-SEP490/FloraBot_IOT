@@ -1,3 +1,4 @@
 .pio
 include/config.local.h
 **/__pycache__
+tools/provision/node_modules

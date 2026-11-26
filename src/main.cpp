@@ -45,7 +45,10 @@
 #include "DoorBank.h"
 #include "Storage.h"
 #include "MbedHmac.h"
-#if defined(FLORA_COMPILE_CHECK)
+#include "device_config.h"
+#if defined(FLORA_RUNTIME_CONFIG)
+#include "config.example.h"
+#elif defined(FLORA_COMPILE_CHECK)
 #include "../test/config.compilecheck.h"
 #elif __has_include("config.local.h")
 #include "config.local.h"
@@ -56,6 +59,14 @@
 #endif
 
 namespace {
+#if defined(FLORA_RUNTIME_CONFIG)
+DeviceConfig deviceConfig;
+#else
+const DeviceConfig deviceConfig{
+    config::hardwareId, config::wifiSsid, config::wifiPassword, config::mqttHost,
+    config::mqttPort, config::mqttPassword, config::hmacKeyHex, config::caCertificate};
+#endif
+
 Preferences preferences;
 WiFiClientSecure tls;
 PubSubClient mqtt(tls);
@@ -199,27 +210,27 @@ bool safePin(int pin) {
   return false;
 }
 bool validConfiguration() {
-  if (!flora::hardwareId(config::hardwareId)) {
-    Serial.printf("[Config Error] Invalid hardwareId: '%s'\n", config::hardwareId);
+  if (!flora::hardwareId(deviceConfig.hardwareId)) {
+    Serial.println("[Config Error] Invalid hardwareId");
     return false;
   }
-  if (!config::wifiSsid[0]) {
-    Serial.println("[Config Error] wifiSsid is empty in config.h!");
+  if (deviceConfig.wifiSsid.empty()) {
+    Serial.println("[Config Error] wifiSsid is empty!");
     return false;
   }
-  if (!config::mqttHost[0]) {
-    Serial.println("[Config Error] mqttHost is empty in config.h!");
+  if (deviceConfig.mqttHost.empty()) {
+    Serial.println("[Config Error] mqttHost is empty!");
     return false;
   }
-  if (!config::mqttPassword[0]) {
-    Serial.println("[Config Error] mqttPassword is empty in config.h!");
+  if (deviceConfig.mqttPassword.empty()) {
+    Serial.println("[Config Error] mqttPassword is empty!");
     return false;
   }
-  if (!strstr(config::caCertificate, "BEGIN CERTIFICATE")) {
+  if (deviceConfig.caCertificate.find("BEGIN CERTIFICATE") == std::string::npos) {
     Serial.println("[Config Error] caCertificate is missing or lacks 'BEGIN CERTIFICATE'!");
     return false;
   }
-  if (!flora::decodeHex(config::hmacKeyHex, deviceKey)) {
+  if (!flora::decodeHex(deviceConfig.hmacKeyHex, deviceKey)) {
     Serial.println("[Config Error] hmacKeyHex must be a valid 64-hex-char HMAC key!");
     return false;
   }
@@ -279,6 +290,13 @@ bool validConfiguration() {
     return false;
   }
   return true;
+}
+
+void configureInactiveRelay(const config::Channel& channel) {
+  // Arduino 3.x ignores digitalWrite before pinMode. Preload the output latch first.
+  gpio_set_level(static_cast<gpio_num_t>(channel.relayPin), channel.relayActiveHigh ? 0 : 1);
+  pinMode(channel.relayPin, OUTPUT);
+  digitalWrite(channel.relayPin, channel.relayActiveHigh ? LOW : HIGH);
 }
 
 void stopPulse(size_t index) {
@@ -417,7 +435,7 @@ void onCommand(char* topic, uint8_t* payload, unsigned length) {
         !textField(json["slot_id"], command.slot) || !textField(json["purpose"], command.purpose) ||
         !textField(json["signature"], command.signature)) return;
     flora::Digest identity{};
-    if (!flora::verify(command, config::hardwareId, deviceKey, currentTime, hmac, identity)) return;
+    if (!flora::verify(command, deviceConfig.hardwareId, deviceKey, currentTime, hmac, identity)) return;
     Lock lock;
     for (size_t i = 0; i < config::channels.size(); ++i) {
       if (config::channels[i].relayChannel != command.relay || !sensors[i].closed || !closedNow(config::channels[i])) continue;
@@ -437,7 +455,7 @@ void onCommand(char* topic, uint8_t* payload, unsigned length) {
         !textField(json["cmd_id"], retryCmd.cmd_id) ||
         !textField(json["signature"], retryCmd.signature)) return;
     flora::Digest retryIdentity{};
-    if (!flora::verify(retryCmd, config::hardwareId, deviceKey, currentTime, hmac, retryIdentity)) return;
+    if (!flora::verify(retryCmd, deviceConfig.hardwareId, deviceKey, currentTime, hmac, retryIdentity)) return;
     Lock lock;
     std::string normCmdId = retryCmd.cmd_id;
     for (char& c : normCmdId) if (c >= 'A' && c <= 'F') c += 'a' - 'A';
@@ -461,9 +479,9 @@ void onCommand(char* topic, uint8_t* payload, unsigned length) {
 
 std::string eventPayload(const std::string& id, const std::string& command, const char* event, int64_t at) {
   std::string canonical; flora::Digest signature{};
-  if (!flora::eventCanonical(config::hardwareId, id, command, event, at, canonical) || !hmac(deviceKey, canonical, signature)) return {};
+  if (!flora::eventCanonical(deviceConfig.hardwareId, id, command, event, at, canonical) || !hmac(deviceKey, canonical, signature)) return {};
   JsonDocument json;
-  json["version"] = 1; json["hardware_id"] = config::hardwareId; json["event_id"] = id;
+  json["version"] = 1; json["hardware_id"] = deviceConfig.hardwareId; json["event_id"] = id;
   json["cmd_id"] = command; json["event"] = event; json["occurred_at"] = at; json["signature"] = flora::hex(signature);
   std::string result; serializeJson(json, result); return result;
 }
@@ -483,7 +501,7 @@ std::string flowerPayload() {
   timeval clock{}; gettimeofday(&clock, nullptr);
   const int64_t at = static_cast<int64_t>(clock.tv_sec) * 1000 + clock.tv_usec / 1000;
   const std::string id = uuid();
-  std::string canonical = std::string("florabot.flower.v2\n") + config::hardwareId + "\n" + id + "\n" + std::to_string(at);
+  std::string canonical = std::string("florabot.flower.v2\n") + deviceConfig.hardwareId + "\n" + id + "\n" + std::to_string(at);
   for (int state : states) canonical += "\n" + std::to_string(state);
   for (int state : contactStates) canonical += "\n" + std::to_string(state);
   for (auto cycle : cycles) canonical += "\n" + std::to_string(static_cast<int>(cycle));
@@ -494,7 +512,7 @@ std::string flowerPayload() {
   flora::Digest signature{};
   if (!hmac(deviceKey, canonical, signature)) return {};
   JsonDocument json;
-  json["version"] = 2; json["hardware_id"] = config::hardwareId; json["event_id"] = id;
+  json["version"] = 2; json["hardware_id"] = deviceConfig.hardwareId; json["event_id"] = id;
   json["event"] = "FLOWER_PRESENCE"; json["occurred_at"] = at;
   auto values = json["states"].to<JsonArray>();
   for (int state : states) values.add(state);
@@ -554,22 +572,26 @@ void setup() {
   Serial.println("\n=======================================================");
   Serial.println("           FLORABOT KIOSK FIRMWARE (ESP32)             ");
   Serial.println("=======================================================");
+#if defined(FLORA_RUNTIME_CONFIG)
+  if (!loadDeviceConfig(deviceConfig) || !validConfiguration()) {
+    for (const auto& channel : config::channels) configureInactiveRelay(channel);
+    Serial.println("[FATAL] Runtime device configuration missing or invalid. Provision through USB.");
+    return;
+  }
+#else
   if (!validConfiguration()) {
     Serial.println("\n[FATAL] Configuration check failed! Please review config.h or config.local.h.");
     return;
   }
-  Serial.printf("[INIT] Hardware ID   : %s\n", config::hardwareId);
+#endif
+  Serial.printf("[INIT] Hardware ID   : %s\n", deviceConfig.hardwareId.c_str());
   Serial.printf("[INIT] Relay pulse   : %lu ms\n", static_cast<unsigned long>(config::pulseMs));
   Serial.printf("[INIT] Configured Doors: %u\n", static_cast<unsigned>(config::channels.size()));
   for (size_t i = 0; i < config::channels.size(); ++i) {
     const auto& channel = config::channels[i];
     Serial.printf("  Slot %u (Relay Ch %u) -> Relay GPIO: %d, Sensor GPIO: %d\n",
                   static_cast<unsigned>(i + 1), channel.relayChannel, channel.relayPin, channel.sensorPin);
-    // Arduino 3.x ignores digitalWrite before pinMode. Preload the output
-    // latch through ESP-IDF, then enable the output at the inactive level.
-    gpio_set_level(static_cast<gpio_num_t>(channel.relayPin), channel.relayActiveHigh ? 0 : 1);
-    pinMode(channel.relayPin, OUTPUT);
-    digitalWrite(channel.relayPin, channel.relayActiveHigh ? LOW : HIGH);
+    configureInactiveRelay(channel);
     // MC-38 tiếp điểm khô: hở mạch được kéo lên 3,3V, thông mạch kéo xuống GND.
     // Luôn dùng PULLUP kể cả khi loại cảm biến có trạng thái cửa đóng là HIGH.
     pinMode(channel.sensorPin, INPUT_PULLUP);
@@ -591,8 +613,8 @@ void setup() {
       xTaskCreate(doorTask, "door-sensors", 8192, nullptr, 3, nullptr) != pdPASS) {
     stopAllPulses(); Serial.println("[FATAL] Door task unavailable; outputs remain off."); return;
   }
-  tls.setCACert(config::caCertificate); tls.setHandshakeTimeout(5);
-  mqtt.setServer(config::mqttHost, config::mqttPort); mqtt.setSocketTimeout(2); mqtt.setKeepAlive(30);
+  tls.setCACert(deviceConfig.caCertificate.c_str()); tls.setHandshakeTimeout(5);
+  mqtt.setServer(deviceConfig.mqttHost.c_str(), deviceConfig.mqttPort); mqtt.setSocketTimeout(2); mqtt.setKeepAlive(30);
   if (!mqtt.setBufferSize(2048)) { fatal = true; return; }
   mqtt.setCallback(onCommand);
   mqtt.setPubackCallback([](uint16_t id) { acknowledgedPacket = id; });
@@ -600,11 +622,14 @@ void setup() {
     subscribed = granted == 1; subscriptionFailed = granted != 1;
     if (subscribed) Serial.println("[MQTT] Subscription to cmd topic confirmed (SUBACK).");
   });
-  commandTopic = std::string("kiosk/") + config::hardwareId + "/cmd";
-  eventTopic = std::string("kiosk/") + config::hardwareId + "/evt";
+  commandTopic = std::string("kiosk/") + deviceConfig.hardwareId + "/cmd";
+  eventTopic = std::string("kiosk/") + deviceConfig.hardwareId + "/evt";
+#if defined(FLORA_RUNTIME_CONFIG)
+  WiFi.persistent(false);
+#endif
   WiFi.mode(WIFI_STA); WiFi.setAutoReconnect(true);
-  Serial.printf("[WiFi] Connecting to '%s'...\n", config::wifiSsid);
-  WiFi.begin(config::wifiSsid, config::wifiPassword);
+  Serial.printf("[WiFi] Connecting to '%s'...\n", deviceConfig.wifiSsid.c_str());
+  WiFi.begin(deviceConfig.wifiSsid.c_str(), deviceConfig.wifiPassword.c_str());
   sntp_set_time_sync_notification_cb(clockSynchronized);
   Serial.println("[NTP] Waiting for WiFi before starting time sync.");
   configured = true;
@@ -648,9 +673,9 @@ void loop() {
     lastFlowerSent = 0; // Gửi snapshot mới sau mỗi lần kết nối lại.
     if (connectionAttempted && static_cast<uint32_t>(millis() - lastConnect) < 5000) { delay(10); return; }
     lastConnect = millis(); connectionAttempted = true;
-    const std::string clientId = std::string("esp32-") + config::hardwareId;
-    Serial.printf("[MQTT] Connecting to broker %s:%d (Client: %s)...\n", config::mqttHost, config::mqttPort, clientId.c_str());
-    if (mqtt.connect(clientId.c_str(), config::hardwareId, config::mqttPassword, nullptr, 0, false, nullptr, false)) {
+    const std::string clientId = std::string("esp32-") + deviceConfig.hardwareId;
+    Serial.printf("[MQTT] Connecting to broker %s:%d (Client: %s)...\n", deviceConfig.mqttHost.c_str(), deviceConfig.mqttPort, clientId.c_str());
+    if (mqtt.connect(clientId.c_str(), deviceConfig.hardwareId.c_str(), deviceConfig.mqttPassword.c_str(), nullptr, 0, false, nullptr, false)) {
       heartbeatPending = true;
       Serial.printf("[MQTT] Connected! Subscribing to topic: %s\n", commandTopic.c_str());
       subscribeAt = millis();

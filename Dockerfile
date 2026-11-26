@@ -23,6 +23,7 @@ FROM python:3.12-slim AS firmware-tools
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* && pip install --no-cache-dir platformio==6.2.0
 WORKDIR /firmware
+ENV PLATFORMIO_CORE_DIR=/opt/platformio
 COPY platformio.ini partitions.csv ./
 RUN pio pkg install -e esp32dev
 
@@ -32,7 +33,18 @@ COPY lib lib
 COPY src src
 COPY test/config.compilecheck.h test/config.compilecheck.h
 COPY test/verify_partitions.py test/verify_partitions.py
-RUN pio run -e esp32dev -e esp32dev-compilecheck && python test/verify_partitions.py
+RUN pio run -e esp32dev -e esp32dev-compilecheck -e esp32dev-provisioning \
+    && python test/verify_partitions.py \
+    && python test/verify_partitions.py .pio/build/esp32dev-provisioning
+
+FROM node:24-slim AS provisioning-bundle
+WORKDIR /release
+COPY --from=firmware-build /firmware/.pio/build/esp32dev-provisioning/*.bin .pio/build/esp32dev-provisioning/
+COPY tools/provision/config.mjs tools/provision/build.mjs tools/provision/
+RUN node tools/provision/build.mjs --firmware-only
+
+FROM scratch AS provisioning-artifacts
+COPY --from=provisioning-bundle /release/.pio/provision/firmware/ /
 
 FROM scratch AS firmware-artifacts
 COPY --from=firmware-build /firmware/.pio/build/esp32dev/firmware.bin /firmware.bin

@@ -334,6 +334,30 @@ Theo dõi log hoạt động của ESP32 qua Serial Monitor:
 
 ---
 
+### Thử nạp cấu hình qua USB trên bo dự phòng
+
+`esp32dev-provisioning` build firmware dùng chung cho ESP32 classic có flash từ 4 MB. Firmware đọc cấu hình khi khởi động và giữ relay ở mức tắt nếu thiếu cấu hình hợp lệ. Dùng ESP32 dự phòng cho lần thử đầu.
+
+Trên máy build, chạy từ thư mục gốc repo.
+
+```powershell
+python -m platformio run -e esp32dev-provisioning
+python test/verify_partitions.py .pio/build/esp32dev-provisioning
+Push-Location tools/provision
+npm.cmd ci
+npm.cmd run build
+Pop-Location
+powershell.exe -NoProfile -File .pio/provision/serve.ps1
+```
+
+Mở [trang nạp trên máy này](http://127.0.0.1:8765/) bằng Chrome hoặc Edge trên máy tính. Dùng cáp USB có dữ liệu và cài driver USB-to-serial nếu Windows chưa hiện cổng. Cắm bo test, chọn file `config.local.h` được tải từ BE rồi nhập Wi-Fi. Trang đọc trường cấu hình bằng cú pháp header của BE. Nếu nhập tay, dùng đúng Hardware ID, MQTT TLS và CA của bo test. Trang tạo file cấu hình trong bộ nhớ và gửi qua cổng serial.
+
+1. Lần đầu bật **Nạp cả firmware dùng chung cho bo test lần đầu**, chọn đúng cổng USB và chờ đọc lại dữ liệu đã ghi.
+2. Khi đổi cấu hình, bỏ dấu chọn ở mục nạp cả firmware. Trang kiểm tra firmware và bảng phân vùng trước khi chỉ ghi vùng `device_cfg`. Phân vùng `journal` và các vị trí cũ giữ nguyên. Cả hai chế độ ghi từng vùng với `eraseAll: false`.
+3. Sau khi nạp qua USB thành công, kiểm tra BE nhận heartbeat sau lần khởi động của đúng Hardware ID. Trang đọc checksum toàn bộ vùng journal trước và sau khi ghi qua USB. Nếu hai giá trị trùng nhau, trang hiện **Vùng journal giữ nguyên** trước khi chờ heartbeat.
+
+Bản thử hiện dùng một vùng dữ liệu flash riêng `device_cfg` tại `0x330000`. Giá trị gồm JSON phiên bản 1, kích thước và SHA-256 để phát hiện dữ liệu ghi thiếu hoặc hỏng. Vì dữ liệu trên flash chứa khóa của bo, dùng cấu hình dành riêng cho thiết bị thử và giữ quyền truy cập vật lý vào bo.
+
 ## 7. Cấu trúc thư mục dự án
 
 ```text
@@ -369,3 +393,5 @@ Theo thiết kế hệ thống FloraBot:
 - **Sự kiện phản hồi (ESP32 -> Backend)**:
   - Topic: `kiosk/{hardware_id}/evt` (QoS 1)
   - Các sự kiện: `HEARTBEAT` (mỗi 30s), `ACK` (đã nhận lệnh), `OPENED` (khách đã mở cửa ô), `CLOSED` (khách đã đóng cửa ô -> hoàn tất chu trình đơn hàng).
+
+Xem [hướng dẫn nạp ESP32 trên web và app Windows](tools/provision/README.md) để phát hành bản dùng chung cho kỹ thuật viên.

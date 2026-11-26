@@ -1,0 +1,13 @@
+{
+  "name": "florabot-esp32-provisioning",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "esptool-js": "0.7.1"
+  }
+}
